@@ -1,0 +1,81 @@
+name: Release Please
+
+# On every push to main, release-please keeps a release PR up to date from the
+# conventional commits (fix:, feat:, ...). Merging that PR creates a DRAFT
+# GitHub release and its tag. The publish job then builds the binaries with
+# GoReleaser, attaches them to the draft and publishes it.
+#
+# Releases are published only once every file is attached, so they work with
+# GitHub's immutable releases (Settings > General > Releases): once published,
+# a release, its files and its tag can no longer be changed.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Release PR and draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft release and its tag
+      pull-requests: write # open and update the release PR
+      issues: write # manage the autorelease labels
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
+    name: Build binaries and publish the release
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # upload files to the draft release and publish it
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout the release tag
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.release-please.outputs.tag_name }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      # Build only: GoReleaser would look for the draft by name and could create
+      # a second release, so the upload is done with gh below, by tag.
+      - name: Build with GoReleaser
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean --skip=publish
+
+      - name: Attach the binaries to the draft release
+        run: gh release upload "$TAG" dist/*.tar.gz dist/*.zip dist/checksums.txt --clobber
+
+      - name: Publish the release
+        run: gh release edit "$TAG" --draft=false --latest

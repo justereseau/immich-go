@@ -20,7 +20,25 @@ import (
 	"github.com/simulot/immich-go/internal/worker"
 )
 
+// liveIDs drops the empty IDs (assets not uploaded) and the IDs of server assets replaced,
+// and so deleted, during this run: the server rejects a whole album or tag request
+// when one of its IDs is invalid or doesn't exist anymore.
+func (uc *UpCmd) liveIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if a := uc.assetIndex.getByID(id); a != nil && a.Trashed {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
 func (uc *UpCmd) saveAlbum(ctx context.Context, album assets.Album, ids []string) (assets.Album, error) {
+	ids = uc.liveIDs(ids)
 	if len(ids) == 0 {
 		return album, nil
 	}
@@ -44,6 +62,7 @@ func (uc *UpCmd) saveAlbum(ctx context.Context, album assets.Album, ids []string
 }
 
 func (uc *UpCmd) saveTags(ctx context.Context, tag assets.Tag, ids []string) (assets.Tag, error) {
+	ids = uc.liveIDs(ids)
 	if len(ids) == 0 {
 		return tag, nil
 	}

@@ -55,12 +55,14 @@ type UpCmd struct {
 	// Cli flags
 
 	shared.StackOptions
-	client     app.Client
-	NoUI       bool // Disable UI
-	Overwrite  bool // Always overwrite files on the server with local versions
-	Tags       []string
-	SessionTag bool
-	session    string // Session tag value
+	client        app.Client
+	NoUI          bool   // Disable UI
+	Overwrite     bool   // Always overwrite files on the server with local versions
+	ReviewChoices string // File with the choices of the review page (keep-server / remove)
+	choices       reviewChoices
+	Tags          []string
+	SessionTag    bool
+	session       string // Session tag value
 
 	// Upload command state
 	// Filters           []filters.Filter
@@ -84,6 +86,7 @@ func (uc *UpCmd) RegisterFlags(flags *pflag.FlagSet) {
 	uc.client.RegisterFlags(flags, "")
 	flags.BoolVar(&uc.NoUI, "no-ui", false, "Disable the user interface")
 	flags.BoolVar(&uc.Overwrite, "overwrite", false, "Always overwrite files on the server with local versions")
+	flags.StringVar(&uc.ReviewChoices, "review-choices", "", "File with per-file choices, one per line, files as in the log (e.g. Takeout:Google Photos/IMG_1.JPG): \"keep-server: <file>\" keeps the server version instead of replacing it with a bigger local file, \"keep-both: <file>\" uploads the file as a new asset and keeps its same-name copy, \"skip: <file>\" doesn't upload the file, \"remove: <file>\" doesn't upload the file and moves its server copy to the trash")
 	flags.StringSliceVar(&uc.Tags, "tag", nil, "Add tags to the imported assets. Can be specified multiple times. Hierarchy is supported using a / separator (e.g. 'tag1/subtag1')")
 	flags.BoolVar(&uc.SessionTag, "session-tag", false, "Tag uploaded photos with a tag \"{immich-go}/YYYY-MM-DD HH-MM-SS\"")
 
@@ -140,6 +143,15 @@ func NewUploadCommand(ctx context.Context, app *app.Application) *cobra.Command 
 // Run is called back by the actual asset reader
 func (uc *UpCmd) Run(cmd *cobra.Command, adapter adapters.Reader) error {
 	uc.Mode = UpModeFolder // TODO
+
+	if uc.ReviewChoices != "" {
+		c, err := loadReviewChoices(uc.ReviewChoices)
+		if err != nil {
+			return err
+		}
+		uc.choices = c
+		uc.app.Log().Info("review choices loaded", "file", uc.ReviewChoices, "keep-server", len(c.keepServer), "keep-both", len(c.keepBoth), "skip", len(c.skip), "remove", len(c.remove))
+	}
 
 	// ready to run
 	ctx := cmd.Context()

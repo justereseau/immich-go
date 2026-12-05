@@ -20,7 +20,25 @@ import (
 	"github.com/simulot/immich-go/internal/worker"
 )
 
+// liveIDs drops the empty IDs (assets not uploaded) and the IDs of server assets replaced,
+// and so deleted, during this run: the server rejects a whole album or tag request
+// when one of its IDs is invalid or doesn't exist anymore.
+func (uc *UpCmd) liveIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if a := uc.assetIndex.getByID(id); a != nil && a.Trashed {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
 func (uc *UpCmd) saveAlbum(ctx context.Context, album assets.Album, ids []string) (assets.Album, error) {
+	ids = uc.liveIDs(ids)
 	if len(ids) == 0 {
 		return album, nil
 	}
@@ -44,6 +62,7 @@ func (uc *UpCmd) saveAlbum(ctx context.Context, album assets.Album, ids []string
 }
 
 func (uc *UpCmd) saveTags(ctx context.Context, tag assets.Tag, ids []string) (assets.Tag, error) {
+	ids = uc.liveIDs(ids)
 	if len(ids) == 0 {
 		return tag, nil
 	}
@@ -491,6 +510,37 @@ func (uc *UpCmd) handleAsset(ctx context.Context, a *assets.Asset, g *assets.Gro
 		return err
 	}
 
+	// The user chose not to upload this file (--review-choices "skip:")
+	if uc.choices.skips(a) {
+		uc.app.FileProcessor().RecordAssetDiscarded(ctx, a.File, int64(a.FileSize), fileevent.DiscardedFiltered, "skipped by --review-choices")
+		return nil
+	}
+
+	// The user chose to remove this file and its server copy (--review-choices "remove:")
+	if uc.choices.removes(a) {
+		return uc.removeAsset(ctx, a, advice)
+	}
+
+	// The user chose to keep both this file and its same-name copy (--review-choices "keep-both:"):
+	// upload it as a new asset instead of replacing the copy or being skipped for it
+	if uc.choices.keepsBoth(a) && (advice.Advice == SmallerOnServer || advice.Advice == BetterOnServer) {
+		advice = &Advice{
+			Advice:     NotOnServer,
+			Message:    "both versions are kept (--review-choices)",
+			LocalAsset: advice.LocalAsset,
+		}
+	}
+
+	// The user chose to keep the server version of this file (--review-choices "keep-server:")
+	if advice.Advice == SmallerOnServer && uc.choices.keepsServer(a) {
+		advice = &Advice{
+			Advice:      BetterOnServer,
+			Message:     "the server version is kept (--review-choices)",
+			ServerAsset: advice.ServerAsset,
+			LocalAsset:  advice.LocalAsset,
+		}
+	}
+
 	switch advice.Advice {
 	case NotOnServer: // Upload and manage albums
 		err = uc.uploadAsset(ctx, a)
@@ -627,6 +677,24 @@ func (uc *UpCmd) uploadAsset(ctx context.Context, a *assets.Asset) error {
 		uc.app.FileProcessor().Logger().Record(ctx, fileevent.ProcessedMetadataUpdated, a.File)
 	}
 	uc.assetIndex.addLocalAsset(a)
+	return nil
+}
+
+// removeAsset handles a file the user chose to remove on the review page: the file is not
+// uploaded, and the server copy that matches it (same name and date) goes to the trash,
+// where it can still be restored.
+func (uc *UpCmd) removeAsset(ctx context.Context, a *assets.Asset, advice *Advice) error {
+	switch advice.Advice {
+	case SmallerOnServer, SameOnServer, BetterOnServer, ForceUpload:
+		if sa := advice.ServerAsset; sa != nil && sa.ID != "" {
+			if err := uc.client.Immich.DeleteAssets(ctx, []string{sa.ID}, false); err != nil {
+				uc.app.FileProcessor().RecordAssetError(ctx, a.File, int64(a.FileSize), fileevent.ErrorServerError, err)
+				return err
+			}
+			uc.app.Log().Info("server copy moved to the trash (--review-choices remove)", "file", a.File, "server asset", sa.ID, "name", sa.OriginalFileName)
+		}
+	}
+	uc.app.FileProcessor().RecordAssetDiscarded(ctx, a.File, int64(a.FileSize), fileevent.DiscardedFiltered, "removed by --review-choices")
 	return nil
 }
 

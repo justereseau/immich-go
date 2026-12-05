@@ -79,12 +79,15 @@ func (toc *TakeoutCmd) Browse(ctx context.Context) chan *assets.Group {
 		for _, w := range toc.fsyss {
 			err := toc.passOneFsWalk(ctx, w)
 			if err != nil {
+				// Without this log, the error is lost and the run ends with 0 files found
+				toc.app.Log().Error("can't read the takeout", "err", err)
 				cancel(err)
 				return
 			}
 		}
 		err := toc.solvePuzzle(ctx)
 		if err != nil {
+			toc.app.Log().Error("can't match the takeout files", "err", err)
 			cancel(err)
 			return
 		}

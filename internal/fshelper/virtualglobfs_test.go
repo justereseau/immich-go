@@ -1,8 +1,11 @@
 package fshelper
 
 import (
+	"errors"
 	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -174,5 +177,45 @@ func TestFixedPathAndMagic(t *testing.T) {
 				t.Errorf("FixedPathAndMagic() got1 = %v, want %v", got1, tt.want1)
 			}
 		})
+	}
+}
+
+// An empty directory must not abort fs.WalkDir (it used to return ErrNotExist,
+// which silently stopped a Google Photos takeout scan with 0 files found).
+func Test_VirtualGlobFS_EmptyDir(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{".hidden/empty", "Photos from 2020"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "Photos from 2020", "a.jpg"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fsys, err := NewVirtualGlobFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := []string{}
+	err = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir failed on an empty directory: %v", err)
+	}
+	if expected := []string{"Photos from 2020/a.jpg"}; !reflect.DeepEqual(expected, files) {
+		t.Errorf("unexpected filelist; expected %v, got %v", expected, files)
+	}
+
+	if _, err := fsys.(fs.ReadDirFS).ReadDir("does-not-exist"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ReadDir of a missing directory: expected ErrNotExist, got %v", err)
 	}
 }

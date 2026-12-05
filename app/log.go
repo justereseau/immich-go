@@ -100,6 +100,11 @@ func (log *Log) Open(ctx context.Context, cmd *cobra.Command, app *Application) 
 	if err != nil {
 		return err
 	}
+	// Without the UI, the log also goes to stdout from the start (the UI shows it in its own panel)
+	if f := cmd.Flags().Lookup("no-ui"); f != nil && f.Value.String() == "true" {
+		log.setHandlers(log.mainWriter, os.Stdout)
+		loghelper.SetGlobalLogger(log.Logger)
+	}
 	// List flags
 	log.Info(GetVersion())
 

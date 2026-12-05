@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,12 +21,14 @@ func (uc *UpCmd) runNoUI(ctx context.Context, app *app.Application) error {
 	lock := sync.RWMutex{}
 	defer cancel(nil)
 
+	// Without the UI, send the log to stdout too (it's still written to the log file)
+	app.FileProcessor().Logger().SetLogger(app.Log().SetLogWriter(os.Stdout))
+	defer app.FileProcessor().Logger().SetLogger(app.Log().SetLogWriter(nil))
+
 	var preparationDone atomic.Bool
 
 	stopProgress := make(chan any)
 	var maxImmich, currImmich int
-	spinner := []rune{' ', ' ', '.', ' ', ' '}
-	spinIdx := 0
 
 	immichUpdate := func(value, total int) {
 		lock.Lock()
@@ -35,12 +38,6 @@ func (uc *UpCmd) runNoUI(ctx context.Context, app *app.Application) error {
 
 	progressString := func() string {
 		counts := app.FileProcessor().Logger().GetCounts()
-		defer func() {
-			spinIdx++
-			if spinIdx == len(spinner) {
-				spinIdx = 0
-			}
-		}()
 		lock.Lock()
 		immichPct := 0
 		if maxImmich > 0 {
@@ -50,12 +47,13 @@ func (uc *UpCmd) runNoUI(ctx context.Context, app *app.Application) error {
 		}
 		lock.Unlock()
 
-		return fmt.Sprintf("\rImmich read %d%%, Assets found: %d, Upload errors: %d, Uploaded %d %s", immichPct, app.FileProcessor().Logger().TotalAssets(), counts[fileevent.ErrorServerError], counts[fileevent.ProcessedUploadSuccess], string(spinner[spinIdx]))
+		// A full line, not a "\r" status line: the log is interleaved on stdout
+		return fmt.Sprintf("--- progress: Immich read %d%%, assets found: %d, uploaded: %d, upload errors: %d", immichPct, app.FileProcessor().Logger().TotalAssets(), counts[fileevent.ProcessedUploadSuccess], counts[fileevent.ErrorServerError])
 	}
 	uiGrp := errgroup.Group{}
 
 	uiGrp.Go(func() error {
-		ticker := time.NewTicker(500 * time.Millisecond)
+		ticker := time.NewTicker(10 * time.Second)
 		defer func() {
 			ticker.Stop()
 			fmt.Println(progressString())
@@ -63,13 +61,11 @@ func (uc *UpCmd) runNoUI(ctx context.Context, app *app.Application) error {
 		for {
 			select {
 			case <-stopProgress:
-				fmt.Print(progressString())
 				return nil
 			case <-ctx.Done():
-				fmt.Print(progressString())
 				return ctx.Err()
 			case <-ticker.C:
-				fmt.Print(progressString())
+				fmt.Println(progressString())
 			}
 		}
 	})

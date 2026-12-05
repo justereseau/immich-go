@@ -2,6 +2,7 @@ package upload
 
 import (
 	"context"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -28,6 +29,8 @@ type choiceClient struct {
 	uploads []string
 	copies  []string
 	deletes []deleteCall
+
+	deleteErr error // returned by DeleteAssets, if set
 }
 
 func (c *choiceClient) AssetUpload(_ context.Context, a *assets.Asset) (immich.AssetResponse, error) {
@@ -42,7 +45,7 @@ func (c *choiceClient) CopyAsset(_ context.Context, sourceID, targetID string) e
 
 func (c *choiceClient) DeleteAssets(_ context.Context, ids []string, force bool) error {
 	c.deletes = append(c.deletes, deleteCall{ids: ids, force: force})
-	return nil
+	return c.deleteErr
 }
 
 const choiceServerID = "srv-id"
@@ -52,10 +55,22 @@ const choiceServerID = "srv-id"
 // set, and not on the server at all otherwise. choices is the content of a --review-choices file.
 func handleWithChoices(t *testing.T, choices string, withServerCopy bool) (*choiceClient, *assets.Asset) {
 	t.Helper()
+	client, a, err := tryHandleWithChoices(t, choices, withServerCopy, 1000, nil)
+	if err != nil {
+		t.Fatalf("handleAsset: %v", err)
+	}
+	return client, a
+}
+
+// tryHandleWithChoices is handleWithChoices with the size of the server's copy (the local file
+// is 2000 bytes: a smaller server copy gives SmallerOnServer, a bigger one BetterOnServer), the
+// error that deleting on the server returns, and the error of handleAsset returned to the caller.
+func tryHandleWithChoices(t *testing.T, choices string, withServerCopy bool, serverSize int, deleteErr error) (*choiceClient, *assets.Asset, error) {
+	t.Helper()
 
 	uc, _ := newTestUpCmd(t)
 	uc.app.Log().SetLogWriter(io.Discard)
-	client := &choiceClient{}
+	client := &choiceClient{deleteErr: deleteErr}
 	uc.client = app.Client{Immich: client}
 
 	c, err := parseReviewChoices(strings.NewReader(choices))
@@ -70,7 +85,7 @@ func handleWithChoices(t *testing.T, choices string, withServerCopy bool) (*choi
 			ID:               choiceServerID,
 			File:             fshelper.FSName(nil, "photo.jpg"),
 			OriginalFileName: "photo.jpg",
-			FileSize:         1000,
+			FileSize:         serverSize,
 			Checksum:         "sha-server",
 			CaptureDate:      date,
 		}, false)
@@ -90,10 +105,8 @@ func handleWithChoices(t *testing.T, choices string, withServerCopy bool) (*choi
 	ctx := context.Background()
 	uc.app.FileProcessor().RecordAssetDiscovered(ctx, a.File, int64(a.FileSize), fileevent.DiscoveredImage)
 
-	if err := uc.handleAsset(ctx, a, nil); err != nil {
-		t.Fatalf("handleAsset: %v", err)
-	}
-	return client, a
+	err = uc.handleAsset(ctx, a, nil)
+	return client, a, err
 }
 
 const choiceFile = "Takeout:Google Photos/photo.jpg"
@@ -179,5 +192,38 @@ func TestHandleAssetReviewChoices(t *testing.T) {
 				t.Errorf("asset ID = %q, want %q", a.ID, tc.wantID)
 			}
 		})
+	}
+}
+
+// When the server can't trash the copy of a file marked "remove:", the error must reach the
+// caller, so that the run reports it, and nothing else is sent to the server.
+func TestHandleAssetRemoveReportsADeleteFailure(t *testing.T) {
+	failure := errors.New("trash failed")
+
+	client, _, err := tryHandleWithChoices(t, "remove: "+choiceFile, true, 1000, failure)
+
+	if !errors.Is(err, failure) {
+		t.Errorf("handleAsset error = %v, want %v", err, failure)
+	}
+	if len(client.deletes) != 1 || client.deletes[0].force {
+		t.Errorf("deletes = %v, want one delete without force", client.deletes)
+	}
+	if len(client.uploads) != 0 || len(client.copies) != 0 {
+		t.Errorf("uploads = %v, copies = %v, want none", client.uploads, client.copies)
+	}
+}
+
+// keep-both also applies when the server's copy is bigger than the local file (BetterOnServer):
+// the local file is uploaded as a new asset instead of being dropped, and the server copy stays.
+func TestHandleAssetKeepBothOverABiggerServerCopy(t *testing.T) {
+	client, a, err := tryHandleWithChoices(t, "keep-both: "+choiceFile, true, 3000, nil)
+	if err != nil {
+		t.Fatalf("handleAsset: %v", err)
+	}
+	if len(client.uploads) != 1 || len(client.deletes) != 0 {
+		t.Errorf("uploads = %v, deletes = %v, want one upload and no delete", client.uploads, client.deletes)
+	}
+	if a.ID != "new-id" {
+		t.Errorf("asset ID = %q, want %q", a.ID, "new-id")
 	}
 }

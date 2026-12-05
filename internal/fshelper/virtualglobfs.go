@@ -177,6 +177,11 @@ func (gw VirtualGlobFS) Stat(name string) (fs.FileInfo, error) {
 func (gw VirtualGlobFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	files, ok := gw.dirs[name]
 	if !ok {
+		// An empty directory has no entry in gw.dirs: return an empty list
+		// instead of ErrNotExist, which would abort the whole WalkDir.
+		if d, isKnown := gw.files[name]; isKnown && d.IsDir() {
+			return []fs.DirEntry{}, nil
+		}
 		return nil, fmt.Errorf("%s: %w", name, fs.ErrNotExist)
 	}
 

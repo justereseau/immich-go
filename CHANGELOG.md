@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.0](https://github.com/justereseau/immich-go/compare/v0.32.1...v0.33.0) (2026-12-05)
+
+
+### Features
+
+* **upload:** --review-choices, empty-directory takeout fix, cleaner --no-ui output ([#3](https://github.com/justereseau/immich-go/issues/3)) ([4e27427](https://github.com/justereseau/immich-go/commit/4e27427d64543367e281a959a1da4aaa9b20243c))
+
 ## [0.32.1](https://github.com/justereseau/immich-go/compare/v0.32.0...v0.32.1) (2026-11-29)
 
 
